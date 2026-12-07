@@ -3,6 +3,7 @@ const express = require("express");
 const cors = require("cors");
 
 const productRoutes = require("./routes/product.routes");
+const authRoutes = require("./routes/auth.routes");
 
 const errorHandler = require("./middleware/error.middleware");
 const notFound = require("./middleware/notFound.middleware");
@@ -21,6 +22,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/v1/products", productRoutes);
+app.use("/api/v1/auth", authRoutes);
 
 app.use(notFound);
 
