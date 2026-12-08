@@ -13,9 +13,11 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
-    "seed:manager": "node prisma/seed.js"
+    "seed:manager": "node prisma/seed.js",
+    "oauth:register-client": "node prisma/register-oauth-client.js"
   },
   "dependencies": {
+    "@node-oauth/express-oauth-server": "^4.2.0",
     "@prisma/client": "^6.19.3",
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.6",

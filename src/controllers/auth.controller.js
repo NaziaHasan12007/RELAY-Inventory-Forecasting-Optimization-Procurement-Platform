@@ -3,6 +3,9 @@ const {
   registrationSchema,
   verifyRegistrationSchema,
   loginSchema,
+  forgotPasswordSchema,
+  verifyPasswordResetOtpSchema,
+  passwordResetSchema,
 } = require("../validators/auth.validator");
 
 const sendValidationError = (res, error) => res.status(422).json({
@@ -55,6 +58,46 @@ const login = async (req, res) => {
   });
 };
 
+const forgotPassword = async (req, res) => {
+  const validation = forgotPasswordSchema.safeParse(req.body);
+  if (!validation.success) {
+    return sendValidationError(res, validation.error);
+  }
+
+  const result = await authService.beginPasswordReset(validation.data);
+  return res.status(202).json({
+    success: true,
+    message: result.message,
+  });
+};
+
+const resetPassword = async (req, res) => {
+  const validation = passwordResetSchema.safeParse(req.body);
+  if (!validation.success) {
+    return sendValidationError(res, validation.error);
+  }
+
+  await authService.resetPassword(validation.data);
+  return res.status(200).json({
+    success: true,
+    message: "Password reset successful",
+  });
+};
+
+const verifyPasswordResetOtp = async (req, res) => {
+  const validation = verifyPasswordResetOtpSchema.safeParse(req.body);
+  if (!validation.success) {
+    return sendValidationError(res, validation.error);
+  }
+
+  const result = await authService.verifyPasswordResetOtp(validation.data);
+  return res.status(200).json({
+    success: true,
+    message: "Verification successful",
+    data: { resetToken: result.resetToken },
+  });
+};
+
 const getCurrentUser = async (req, res) => {
   const user = await authService.getCurrentUser(req.auth.sub);
   return res.status(200).json({
@@ -67,5 +110,8 @@ module.exports = {
   register,
   verifyRegistration,
   login,
+  forgotPassword,
+  verifyPasswordResetOtp,
+  resetPassword,
   getCurrentUser,
 };

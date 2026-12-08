@@ -12,10 +12,6 @@ beforeAll(async () => {
   await prisma.$connect();
 });
 
-afterEach(async () => {
-  await prisma.product.deleteMany();
-});
-
 afterAll(async () => {
   await prisma.$disconnect();
 });

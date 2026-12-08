@@ -19,18 +19,121 @@ model Product {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 }
+
 enum UserRole {
   STORE_MANAGER
 }
 
 model User {
-  id           Int      @id @default(autoincrement())
-  name         String
-  email        String   @unique
-  password     String
-  role         UserRole @default(STORE_MANAGER)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                      Int                      @id @default(autoincrement())
+  name                    String
+  email                   String                   @unique
+  password                String
+  role                    UserRole                 @default(STORE_MANAGER)
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+  passwordResetChallenge  PasswordResetChallenge?
+  oauthAccessTokens       OauthAccessToken[]
+  oauthRefreshTokens      OauthRefreshToken[]
+  oauthAuthorizationCodes OauthAuthorizationCode[]
+  oauthConsentChallenges  OauthConsentChallenge[]
+}
+
+model OauthClient {
+  id                 Int                      @id @default(autoincrement())
+  clientId           String                   @unique
+  clientSecretHash   String?
+  isPublic           Boolean                  @default(true)
+  redirectUris       String[]
+  grants             String[]
+  scopes             String[]
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  accessTokens       OauthAccessToken[]
+  refreshTokens      OauthRefreshToken[]
+  authorizationCodes OauthAuthorizationCode[]
+  consentChallenges  OauthConsentChallenge[]
+
+  @@index([isPublic])
+}
+
+model OauthAccessToken {
+  id        Int         @id @default(autoincrement())
+  tokenHash String      @unique
+  userId    Int
+  clientId  Int
+  scope     String[]
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime    @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client    OauthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([clientId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model OauthRefreshToken {
+  id        Int         @id @default(autoincrement())
+  tokenHash String      @unique
+  userId    Int
+  clientId  Int
+  scope     String[]
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime    @default(now())
+  user      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client    OauthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([clientId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model OauthAuthorizationCode {
+  id                  Int         @id @default(autoincrement())
+  codeHash            String      @unique
+  userId              Int
+  clientId            Int
+  redirectUri         String
+  scope               String[]
+  codeChallenge       String?
+  codeChallengeMethod String?
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  createdAt           DateTime    @default(now())
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client              OauthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([clientId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model OauthConsentChallenge {
+  id                  Int         @id @default(autoincrement())
+  tokenHash           String      @unique
+  userId              Int
+  clientId            Int
+  redirectUri         String
+  state               String
+  scope               String[]
+  codeChallenge       String
+  codeChallengeMethod String
+  expiresAt           DateTime
+  consumedAt          DateTime?
+  createdAt           DateTime    @default(now())
+  user                User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  client              OauthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([clientId])
+  @@index([expiresAt])
+  @@index([consumedAt])
 }
 
 model RegistrationChallenge {
@@ -43,6 +146,21 @@ model RegistrationChallenge {
   expiresAt    DateTime
   attempts     Int      @default(0)
   createdAt    DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+model PasswordResetChallenge {
+  id             Int       @id @default(autoincrement())
+  userId         Int       @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  email          String    @unique
+  otpHash        String
+  resetTokenHash String?
+  expiresAt      DateTime
+  verifiedAt     DateTime?
+  attempts       Int       @default(0)
+  createdAt      DateTime  @default(now())
 
   @@index([expiresAt])
 }

@@ -4,11 +4,13 @@ const jwt = require("jsonwebtoken");
 const userRepository = require("../repositories/user.repository");
 const emailService = require("./email.service");
 
-const OTP_TTL_MINUTES = 10;
+const OTP_TTL_MINUTES = 5;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 const JWT_ISSUER = "relay-api";
 const JWT_AUDIENCE = "relay-client";
+const PASSWORD_RESET_MESSAGE =
+  "If an account exists for this email, a password reset code has been emailed.";
 
 class AppError extends Error {
   constructor(message, statusCode, options) {
@@ -30,6 +32,11 @@ const getOtpSecret = () => {
 const hashOtp = (otp) => crypto
   .createHmac("sha256", getOtpSecret())
   .update(otp)
+  .digest("hex");
+
+const hashResetToken = (token) => crypto
+  .createHmac("sha256", getOtpSecret())
+  .update(`password-reset:${token}`)
   .digest("hex");
 
 const createSafeUser = (user) => ({
@@ -123,6 +130,111 @@ const verifyRegistration = async ({ email, otp }) => {
   return createSafeUser(user);
 };
 
+const beginPasswordReset = async ({ email }) => {
+  const user = await userRepository.findByEmail(email);
+  if (!user) {
+    return { message: PASSWORD_RESET_MESSAGE };
+  }
+
+  const existingChallenge = await userRepository.findPasswordResetChallengeByEmail(email);
+  const now = new Date();
+  if (
+    existingChallenge &&
+    existingChallenge.expiresAt > now &&
+    now.getTime() - existingChallenge.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS
+  ) {
+    return { message: PASSWORD_RESET_MESSAGE };
+  }
+
+  const otp = crypto.randomInt(100000, 1000000).toString();
+  const challenge = await userRepository.upsertPasswordResetChallenge({
+    userId: user.id,
+    email,
+    otpHash: hashOtp(otp),
+    expiresAt: new Date(now.getTime() + OTP_TTL_MINUTES * 60 * 1000),
+    attempts: 0,
+    createdAt: now,
+  });
+
+  try {
+    await emailService.sendPasswordResetOtp(email, otp);
+  } catch (error) {
+    await userRepository.deletePasswordResetChallengeById(challenge.id);
+    throw new AppError("Unable to send the password reset email", 503, { cause: error });
+  }
+
+  return { message: PASSWORD_RESET_MESSAGE };
+};
+
+const verifyPasswordResetOtp = async ({ email, otp }) => {
+  const challenge = await userRepository.findPasswordResetChallengeByEmail(email);
+  if (!challenge) {
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  if (challenge.expiresAt <= new Date() || challenge.attempts >= OTP_MAX_ATTEMPTS) {
+    await userRepository.deletePasswordResetChallengeById(challenge.id);
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  if (challenge.verifiedAt) {
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  const expectedHash = Buffer.from(challenge.otpHash, "hex");
+  const receivedHash = Buffer.from(hashOtp(otp), "hex");
+  const otpMatches = expectedHash.length === receivedHash.length &&
+    crypto.timingSafeEqual(expectedHash, receivedHash);
+
+  if (!otpMatches) {
+    const updated = await userRepository.incrementPasswordResetAttempts(
+      challenge.id,
+      OTP_MAX_ATTEMPTS
+    );
+
+    if (challenge.attempts + 1 >= OTP_MAX_ATTEMPTS || updated.count === 0) {
+      await userRepository.deletePasswordResetChallengeById(challenge.id);
+    }
+
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  const resetToken = crypto.randomBytes(32).toString("base64url");
+  const verifiedAt = new Date();
+  const updated = await userRepository.markPasswordResetChallengeVerified({
+    id: challenge.id,
+    resetTokenHash: hashResetToken(resetToken),
+    verifiedAt,
+    now: verifiedAt,
+    maxAttempts: OTP_MAX_ATTEMPTS,
+  });
+
+  if (updated.count !== 1) {
+    throw new AppError("Invalid or expired verification code", 400);
+  }
+
+  return { resetToken };
+};
+
+const resetPassword = async ({ email, resetToken, newPassword }) => {
+  const challenge = await userRepository.findPasswordResetChallengeByEmail(email);
+  if (!challenge || challenge.expiresAt <= new Date() || !challenge.verifiedAt) {
+    throw new AppError("Invalid or expired password reset token", 400);
+  }
+
+  const expectedHash = Buffer.from(challenge.resetTokenHash || "", "hex");
+  const receivedHash = Buffer.from(hashResetToken(resetToken), "hex");
+  const tokenMatches = expectedHash.length === receivedHash.length &&
+    crypto.timingSafeEqual(expectedHash, receivedHash);
+
+  if (!tokenMatches) {
+    throw new AppError("Invalid or expired password reset token", 400);
+  }
+
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  await userRepository.completePasswordReset(challenge, passwordHash);
+};
+
 const login = async ({ email, password }) => {
   const user = await userRepository.findByEmail(email);
 
@@ -178,6 +290,9 @@ module.exports = {
   beginRegistration,
   verifyRegistration,
   login,
+  beginPasswordReset,
+  verifyPasswordResetOtp,
+  resetPassword,
   getCurrentUser,
   JWT_ISSUER,
   JWT_AUDIENCE,

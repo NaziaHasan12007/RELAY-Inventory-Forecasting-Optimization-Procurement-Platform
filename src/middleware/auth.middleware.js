@@ -28,7 +28,7 @@ const authenticate = (req, res, next) => {
       typeof payload !== "object" ||
       typeof payload.sub !== "string" ||
       !/^[1-9]\d*$/.test(payload.sub) ||
-      payload.role !== "STORE_MANAGER"
+      typeof payload.role !== "string"
     ) {
       return res.status(401).json({
         success: false,
