@@ -8,7 +8,8 @@ Registration is a two-step process:
 2. `POST /api/v1/auth/verify-otp` (also available as `/api/v1/auth/verify-registration`) with `email` and `otp` verifies the registration OTP. The code expires after 5 minutes and is limited to five attempts. A user is created only after successful verification.
 3. `POST /api/v1/auth/login` with `email` and `password` returns a signed JWT and the user's public profile.
 4. Send `Authorization: Bearer <token>` to `GET /api/v1/auth/me` to retrieve the authenticated user's profile.
-5. To reset a forgotten password, request a code with `POST /api/v1/auth/forgot-password`, verify it with `POST /api/v1/auth/verify-reset-otp`, then submit the returned reset token and new password to `POST /api/v1/auth/reset-password`.
+5. `POST /api/v1/auth/logout` with the current bearer token revokes only that session. For OAuth, also send its current `refresh_token` in the JSON body.
+6. To reset a forgotten password, request a code with `POST /api/v1/auth/forgot-password`, verify it with `POST /api/v1/auth/verify-reset-otp`, then submit the returned reset token and new password to `POST /api/v1/auth/reset-password`.
 
 All `/api/v1/products` routes require the existing `STORE_MANAGER` role. They accept the existing login JWT or an OAuth access token; OAuth tokens additionally require `inventory:read` for GET requests and `inventory:write` for mutations.
 
@@ -268,6 +269,21 @@ Save both printed values in Postman variables `code_verifier` and `code_challeng
 #### 9. Verify expiry
 
 Defaults are a one-hour access token, 30-day refresh token, and five-minute authorization code. For a local expiry check only, temporarily set `OAUTH_ACCESS_TOKEN_EXPIRES_IN=2` and `OAUTH_REFRESH_TOKEN_EXPIRES_IN=5` in `.env`, restart the server, obtain tokens, and wait past the relevant lifetime. The expired access token must return `401 invalid_token`, and the expired refresh token must return `400 invalid_grant`. Restore normal values and restart afterward.
+
+#### 10. Log out the current session
+
+- **Method/URL:** `POST {{base_url}}/api/v1/auth/logout`
+- **Authorization:** Bearer Token → the JWT or OAuth access token for the session being ended.
+- **JWT body:** None. RELAY records a hash of this JWT until its expiry; subsequent use returns `401`.
+- **OAuth body → raw → JSON:**
+
+  ```json
+  {
+    "refresh_token": "{{refresh_token}}"
+  }
+  ```
+
+- **Expected:** `200 OK`. RELAY revokes every access and refresh token in that OAuth session, including access tokens issued during refresh rotation. Other sessions for the same user remain valid. The current refresh token also lets RELAY revoke the matching access/refresh pair issued before session tracking was added. Verify that the logged-out access token now receives `401` and its refresh token receives `400 invalid_grant`. Remove the presented session's Postman variables (`session_jwt` for JWT, or `access_token` and `refresh_token` for OAuth); server revocation does not erase the client's saved copy.
 
 ### Password reset
 

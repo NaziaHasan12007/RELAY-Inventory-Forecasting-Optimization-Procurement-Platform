@@ -1,7 +1,8 @@
 const jwt = require("jsonwebtoken");
 const { JWT_ISSUER, JWT_AUDIENCE } = require("../services/auth.service");
+const tokenRepository = require("../repositories/token.repository");
 
-const authenticate = (req, res, next) => {
+const authenticate = async (req, res, next) => {
   const authorization = req.get("authorization") || "";
   const match = authorization.match(/^Bearer\s+(\S+)$/i);
 
@@ -28,7 +29,8 @@ const authenticate = (req, res, next) => {
       typeof payload !== "object" ||
       typeof payload.sub !== "string" ||
       !/^[1-9]\d*$/.test(payload.sub) ||
-      typeof payload.role !== "string"
+      typeof payload.role !== "string" ||
+      typeof payload.exp !== "number"
     ) {
       return res.status(401).json({
         success: false,
@@ -36,6 +38,14 @@ const authenticate = (req, res, next) => {
       });
     }
 
+    if (await tokenRepository.isApplicationJwtRevoked(match[1])) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid or expired token",
+      });
+    }
+
+    req.bearerToken = match[1];
     req.auth = payload;
     return next();
   } catch (error) {

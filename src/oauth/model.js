@@ -76,11 +76,13 @@ const saveToken = async (token, client, user) => {
   const refreshTokenHash = token.refreshToken
     ? hashSecret(token.refreshToken)
     : null;
+  const sessionId = user.oauthSessionId || crypto.randomUUID();
 
   await prisma.$transaction(async (transaction) => {
     await transaction.oauthAccessToken.create({
       data: {
         tokenHash: accessTokenHash,
+        sessionId,
         userId: user.id,
         clientId: client.databaseId,
         scope,
@@ -92,6 +94,7 @@ const saveToken = async (token, client, user) => {
       await transaction.oauthRefreshToken.create({
         data: {
           tokenHash: refreshTokenHash,
+          sessionId,
           userId: user.id,
           clientId: client.databaseId,
           scope,
@@ -108,7 +111,7 @@ const saveToken = async (token, client, user) => {
     refreshTokenExpiresAt: token.refreshTokenExpiresAt,
     scope,
     client,
-    user,
+    user: { ...user, oauthSessionId: sessionId },
   };
 };
 
@@ -130,6 +133,7 @@ const getAccessToken = async (accessToken) => {
     accessTokenExpiresAt: record.expiresAt,
     scope: record.scope,
     ...related,
+    user: { ...related.user, oauthSessionId: record.sessionId },
   };
 };
 
@@ -151,13 +155,16 @@ const getRefreshToken = async (refreshToken) => {
     refreshTokenExpiresAt: record.expiresAt,
     scope: record.scope,
     ...related,
+    user: { ...related.user, oauthSessionId: record.sessionId },
   };
 };
 
 const saveAuthorizationCode = async (code, client, user) => {
+  const sessionId = crypto.randomUUID();
   const record = await prisma.oauthAuthorizationCode.create({
     data: {
       codeHash: hashSecret(code.authorizationCode),
+      sessionId,
       userId: user.id,
       clientId: client.databaseId,
       redirectUri: code.redirectUri,
@@ -176,7 +183,7 @@ const saveAuthorizationCode = async (code, client, user) => {
     codeChallenge: record.codeChallenge,
     codeChallengeMethod: record.codeChallengeMethod,
     client,
-    user,
+    user: { ...user, oauthSessionId: sessionId },
   };
 };
 
@@ -247,6 +254,7 @@ const getAuthorizationCode = async (authorizationCode) => {
     codeChallenge: record.codeChallenge,
     codeChallengeMethod: record.codeChallengeMethod,
     ...related,
+    user: { ...related.user, oauthSessionId: record.sessionId },
   };
 };
 
@@ -272,6 +280,78 @@ const revokeToken = async (token) => {
     data: { revokedAt: new Date() },
   });
   return result.count === 1;
+};
+
+const revokeOAuthSession = async ({
+  accessToken,
+  refreshToken,
+  userId,
+  clientId,
+  sessionId,
+}) => {
+  if (typeof refreshToken !== "string" || !refreshToken) {
+    return false;
+  }
+
+  const now = new Date();
+  const accessTokenHash = hashSecret(accessToken);
+  const refreshTokenHash = hashSecret(refreshToken);
+
+  return prisma.$transaction(async (transaction) => {
+    const accessRecord = await transaction.oauthAccessToken.findFirst({
+      where: {
+        tokenHash: accessTokenHash,
+        userId,
+        clientId,
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+    });
+    const refreshRecord = await transaction.oauthRefreshToken.findFirst({
+      where: { tokenHash: refreshTokenHash, userId, clientId },
+    });
+
+    if (!accessRecord || !refreshRecord) {
+      return false;
+    }
+
+    if (sessionId) {
+      if (
+        accessRecord.sessionId !== sessionId ||
+        refreshRecord.sessionId !== sessionId
+      ) {
+        return false;
+      }
+
+      await transaction.oauthAccessToken.updateMany({
+        where: { sessionId, userId, clientId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await transaction.oauthRefreshToken.updateMany({
+        where: { sessionId, userId, clientId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      return true;
+    }
+
+    const matchingLegacyPair = accessRecord.sessionId === null &&
+      refreshRecord.sessionId === null &&
+      accessRecord.createdAt.getTime() === refreshRecord.createdAt.getTime() &&
+      JSON.stringify(accessRecord.scope) === JSON.stringify(refreshRecord.scope);
+    if (!matchingLegacyPair) {
+      return false;
+    }
+
+    await transaction.oauthAccessToken.updateMany({
+      where: { tokenHash: accessTokenHash, userId, clientId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    await transaction.oauthRefreshToken.updateMany({
+      where: { tokenHash: refreshTokenHash, userId, clientId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+    return true;
+  });
 };
 
 const validateScope = async (user, client, scope = []) => {
@@ -307,6 +387,7 @@ module.exports = {
   saveConsentChallenge,
   consumeConsentChallenge,
   revokeToken,
+  revokeOAuthSession,
   revokeAuthorizationCode,
   validateScope,
   verifyScope,

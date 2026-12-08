@@ -1,5 +1,10 @@
 process.env.JWT_SECRET = "test-jwt-secret-with-at-least-32-characters";
 
+jest.mock("../src/repositories/token.repository", () => ({
+  isApplicationJwtRevoked: jest.fn(),
+  revokeApplicationJwt: jest.fn(),
+}));
+
 jest.mock("../src/services/auth.service", () => ({
   beginRegistration: jest.fn(),
   verifyRegistration: jest.fn(),
@@ -8,6 +13,7 @@ jest.mock("../src/services/auth.service", () => ({
   verifyPasswordResetOtp: jest.fn(),
   resetPassword: jest.fn(),
   getCurrentUser: jest.fn(),
+  logout: jest.fn(),
   JWT_ISSUER: "relay-api",
   JWT_AUDIENCE: "relay-client",
 }));
@@ -16,10 +22,12 @@ const request = require("supertest");
 const jwt = require("jsonwebtoken");
 const app = require("../src/app");
 const authService = require("../src/services/auth.service");
+const tokenRepository = require("../src/repositories/token.repository");
 
 describe("authentication routes", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    tokenRepository.isApplicationJwtRevoked.mockResolvedValue(false);
   });
 
   test("registration starts email verification", async () => {
@@ -216,5 +224,54 @@ describe("authentication routes", () => {
     expect(response.status).toBe(200);
     expect(authService.getCurrentUser).toHaveBeenCalledWith("42");
     expect(response.body.data.email).toBe("manager@example.com");
+  });
+
+  test("logout requires a valid bearer token and revokes the current JWT", async () => {
+    const missingToken = await request(app).post("/api/v1/auth/logout");
+    expect(missingToken.status).toBe(401);
+
+    authService.logout.mockResolvedValue(undefined);
+    const token = jwt.sign(
+      { sub: "42", role: "STORE_MANAGER" },
+      process.env.JWT_SECRET,
+      {
+        algorithm: "HS256",
+        issuer: "relay-api",
+        audience: "relay-client",
+        expiresIn: "1h",
+      }
+    );
+
+    const response = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.success).toBe(true);
+    expect(authService.logout).toHaveBeenCalledWith({
+      token,
+      expiresAt: expect.any(Date),
+    });
+  });
+
+  test("JWT authentication rejects a token found in the revocation store", async () => {
+    tokenRepository.isApplicationJwtRevoked.mockResolvedValue(true);
+    const token = jwt.sign(
+      { sub: "42", role: "STORE_MANAGER" },
+      process.env.JWT_SECRET,
+      {
+        algorithm: "HS256",
+        issuer: "relay-api",
+        audience: "relay-client",
+        expiresIn: "1h",
+      }
+    );
+
+    const response = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${token}`);
+
+    expect(response.status).toBe(401);
+    expect(authService.getCurrentUser).not.toHaveBeenCalled();
   });
 });

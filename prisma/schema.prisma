@@ -39,6 +39,15 @@ model User {
   oauthConsentChallenges  OauthConsentChallenge[]
 }
 
+model RevokedApplicationJwt {
+  id        Int      @id @default(autoincrement())
+  tokenHash String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 model OauthClient {
   id                 Int                      @id @default(autoincrement())
   clientId           String                   @unique
@@ -60,6 +69,7 @@ model OauthClient {
 model OauthAccessToken {
   id        Int         @id @default(autoincrement())
   tokenHash String      @unique
+  sessionId String?
   userId    Int
   clientId  Int
   scope     String[]
@@ -73,11 +83,13 @@ model OauthAccessToken {
   @@index([clientId])
   @@index([expiresAt])
   @@index([revokedAt])
+  @@index([sessionId])
 }
 
 model OauthRefreshToken {
   id        Int         @id @default(autoincrement())
   tokenHash String      @unique
+  sessionId String?
   userId    Int
   clientId  Int
   scope     String[]
@@ -91,11 +103,13 @@ model OauthRefreshToken {
   @@index([clientId])
   @@index([expiresAt])
   @@index([revokedAt])
+  @@index([sessionId])
 }
 
 model OauthAuthorizationCode {
   id                  Int         @id @default(autoincrement())
   codeHash            String      @unique
+  sessionId           String?
   userId              Int
   clientId            Int
   redirectUri         String

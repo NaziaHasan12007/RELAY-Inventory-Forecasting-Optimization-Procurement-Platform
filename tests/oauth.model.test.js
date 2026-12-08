@@ -1,7 +1,15 @@
 jest.mock("../src/config/db", () => ({
   oauthClient: { findUnique: jest.fn() },
-  oauthAccessToken: { findFirst: jest.fn() },
-  oauthRefreshToken: { findFirst: jest.fn(), updateMany: jest.fn() },
+  oauthAccessToken: {
+    create: jest.fn(),
+    findFirst: jest.fn(),
+    updateMany: jest.fn(),
+  },
+  oauthRefreshToken: {
+    create: jest.fn(),
+    findFirst: jest.fn(),
+    updateMany: jest.fn(),
+  },
   oauthAuthorizationCode: {
     create: jest.fn(),
     findFirst: jest.fn(),
@@ -82,6 +90,13 @@ describe("OAuth model", () => {
 
     await oauthModel.saveToken(token, client, userRecord);
 
+    const accessSessionId =
+      transaction.oauthAccessToken.create.mock.calls[0][0].data.sessionId;
+    const refreshSessionId =
+      transaction.oauthRefreshToken.create.mock.calls[0][0].data.sessionId;
+    expect(accessSessionId).toBeTruthy();
+    expect(refreshSessionId).toBe(accessSessionId);
+
     expect(transaction.oauthAccessToken.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         tokenHash: oauthModel.hashSecret(token.accessToken),
@@ -109,6 +124,7 @@ describe("OAuth model", () => {
       scope: ["inventory:read"],
       clientId: clientRecord.id,
       userId: userRecord.id,
+      sessionId: "oauth-session-1",
     });
     prisma.oauthClient.findUnique.mockResolvedValue(clientRecord);
     prisma.user.findUnique.mockResolvedValue(userRecord);
@@ -116,7 +132,11 @@ describe("OAuth model", () => {
     await expect(oauthModel.getAccessToken("opaque-access-secret")).resolves.toMatchObject({
       accessToken: "opaque-access-secret",
       scope: ["inventory:read"],
-      user: { id: userRecord.id, role: "STORE_MANAGER" },
+      user: {
+        id: userRecord.id,
+        role: "STORE_MANAGER",
+        oauthSessionId: "oauth-session-1",
+      },
       client: { id: clientRecord.clientId },
     });
     expect(prisma.oauthAccessToken.findFirst).toHaveBeenCalledWith({
@@ -125,6 +145,98 @@ describe("OAuth model", () => {
         revokedAt: null,
       },
     });
+  });
+
+  test("preserves the OAuth session ID when loading a refresh token", async () => {
+    prisma.oauthRefreshToken.findFirst.mockResolvedValue({
+      expiresAt: new Date(Date.now() + 60_000),
+      scope: ["profile"],
+      clientId: clientRecord.id,
+      userId: userRecord.id,
+      sessionId: "oauth-session-2",
+    });
+    prisma.oauthClient.findUnique.mockResolvedValue(clientRecord);
+    prisma.user.findUnique.mockResolvedValue(userRecord);
+
+    await expect(oauthModel.getRefreshToken("opaque-refresh-secret"))
+      .resolves.toMatchObject({
+        refreshToken: "opaque-refresh-secret",
+        user: { oauthSessionId: "oauth-session-2" },
+      });
+  });
+
+  test("revokes all OAuth tokens in the matching session only", async () => {
+    const transaction = {
+      oauthAccessToken: {
+        findFirst: jest.fn().mockResolvedValue({
+          sessionId: "oauth-session-3",
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+      oauthRefreshToken: {
+        findFirst: jest.fn().mockResolvedValue({
+          sessionId: "oauth-session-3",
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+    prisma.$transaction.mockImplementation((callback) => callback(transaction));
+
+    await expect(oauthModel.revokeOAuthSession({
+      accessToken: "current-access-secret",
+      refreshToken: "current-refresh-secret",
+      userId: userRecord.id,
+      clientId: clientRecord.id,
+      sessionId: "oauth-session-3",
+    })).resolves.toBe(true);
+
+    expect(transaction.oauthAccessToken.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          sessionId: "oauth-session-3",
+          userId: userRecord.id,
+          clientId: clientRecord.id,
+        }),
+      })
+    );
+    expect(transaction.oauthRefreshToken.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          sessionId: "oauth-session-3",
+          userId: userRecord.id,
+          clientId: clientRecord.id,
+        }),
+      })
+    );
+  });
+
+  test("does not revoke a session when its refresh token belongs elsewhere", async () => {
+    const transaction = {
+      oauthAccessToken: {
+        findFirst: jest.fn().mockResolvedValue({
+          sessionId: "oauth-session-4",
+        }),
+        updateMany: jest.fn(),
+      },
+      oauthRefreshToken: {
+        findFirst: jest.fn().mockResolvedValue({
+          sessionId: "different-session",
+        }),
+        updateMany: jest.fn(),
+      },
+    };
+    prisma.$transaction.mockImplementation((callback) => callback(transaction));
+
+    await expect(oauthModel.revokeOAuthSession({
+      accessToken: "current-access-secret",
+      refreshToken: "different-session-refresh",
+      userId: userRecord.id,
+      clientId: clientRecord.id,
+      sessionId: "oauth-session-4",
+    })).resolves.toBe(false);
+
+    expect(transaction.oauthAccessToken.updateMany).not.toHaveBeenCalled();
+    expect(transaction.oauthRefreshToken.updateMany).not.toHaveBeenCalled();
   });
 
   test("consumes authorization codes and refresh tokens with conditional revocation", async () => {

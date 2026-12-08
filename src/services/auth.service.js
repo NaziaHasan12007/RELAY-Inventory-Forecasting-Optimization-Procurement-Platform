@@ -2,6 +2,7 @@ const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 const userRepository = require("../repositories/user.repository");
+const tokenRepository = require("../repositories/token.repository");
 const emailService = require("./email.service");
 
 const OTP_TTL_MINUTES = 5;
@@ -286,6 +287,10 @@ const getCurrentUser = async (userId) => {
   return createSafeUser(user);
 };
 
+const logout = async ({ token, expiresAt }) => {
+  await tokenRepository.revokeApplicationJwt(token, expiresAt);
+};
+
 module.exports = {
   beginRegistration,
   verifyRegistration,
@@ -294,6 +299,7 @@ module.exports = {
   verifyPasswordResetOtp,
   resetPassword,
   getCurrentUser,
+  logout,
   JWT_ISSUER,
   JWT_AUDIENCE,
 };

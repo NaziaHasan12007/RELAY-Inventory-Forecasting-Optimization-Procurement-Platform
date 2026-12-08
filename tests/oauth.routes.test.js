@@ -13,6 +13,7 @@ const email = `oauth-${suffix}@example.com`;
 let user;
 let client;
 let sessionToken;
+const applicationTokensToClean = [];
 
 const createVerifier = () => crypto.randomBytes(32).toString("base64url");
 const createChallenge = (verifier) => crypto
@@ -105,6 +106,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  await prisma.revokedApplicationJwt.deleteMany({
+    where: {
+      tokenHash: {
+        in: applicationTokensToClean.map((token) => oauthModel.hashSecret(token)),
+      },
+    },
+  });
   if (client) {
     await prisma.oauthClient.deleteMany({ where: { id: client.id } });
   }
@@ -310,5 +318,91 @@ describe("OAuth authorization and token endpoints", () => {
     const expiredRefresh = await exchangeRefreshToken(issued.body.refresh_token);
     expect(expiredRefresh.status).toBe(400);
     expect(expiredRefresh.body.error).toBe("invalid_grant");
+  });
+
+  test("logout revokes the current JWT and OAuth session without affecting other sessions", async () => {
+    const jwtToLogout = jwt.sign(
+      { sub: String(user.id), role: user.role, jti: crypto.randomUUID() },
+      process.env.JWT_SECRET,
+      {
+        algorithm: "HS256",
+        issuer: "relay-api",
+        audience: "relay-client",
+        expiresIn: "1h",
+      }
+    );
+    const jwtForOtherSession = jwt.sign(
+      { sub: String(user.id), role: user.role, jti: crypto.randomUUID() },
+      process.env.JWT_SECRET,
+      {
+        algorithm: "HS256",
+        issuer: "relay-api",
+        audience: "relay-client",
+        expiresIn: "1h",
+      }
+    );
+    applicationTokensToClean.push(jwtToLogout);
+
+    const jwtLogout = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Authorization", `Bearer ${jwtToLogout}`);
+    expect(jwtLogout.status).toBe(200);
+
+    const rejectedJwt = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${jwtToLogout}`);
+    expect(rejectedJwt.status).toBe(401);
+
+    const otherJwt = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${jwtForOtherSession}`);
+    expect(otherJwt.status).toBe(200);
+
+    const firstParameters = createAuthorizationParameters("profile");
+    const { approval: firstApproval } = await authorize(firstParameters);
+    const firstCode = new URL(firstApproval.headers.location).searchParams.get("code");
+    const firstPair = await exchangeCode(firstCode, firstParameters.verifier);
+    const rotatedPair = await exchangeRefreshToken(firstPair.body.refresh_token);
+
+    const secondParameters = createAuthorizationParameters("profile");
+    const { approval: secondApproval } = await authorize(secondParameters);
+    const secondCode = new URL(secondApproval.headers.location).searchParams.get("code");
+    const secondPair = await exchangeCode(secondCode, secondParameters.verifier);
+
+    const missingRefreshToken = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Authorization", `Bearer ${rotatedPair.body.access_token}`);
+    expect(missingRefreshToken.status).toBe(400);
+
+    const mismatchedRefreshToken = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Authorization", `Bearer ${rotatedPair.body.access_token}`)
+      .send({ refresh_token: secondPair.body.refresh_token });
+    expect(mismatchedRefreshToken.status).toBe(400);
+
+    const oauthLogout = await request(app)
+      .post("/api/v1/auth/logout")
+      .set("Authorization", `Bearer ${rotatedPair.body.access_token}`)
+      .send({ refresh_token: rotatedPair.body.refresh_token });
+    expect(oauthLogout.status).toBe(200);
+
+    for (const token of [firstPair.body.access_token, rotatedPair.body.access_token]) {
+      const rejectedAccess = await request(app)
+        .get("/api/v1/auth/me")
+        .set("Authorization", `Bearer ${token}`);
+      expect(rejectedAccess.status).toBe(401);
+    }
+
+    const rejectedRefresh = await exchangeRefreshToken(rotatedPair.body.refresh_token);
+    expect(rejectedRefresh.status).toBe(400);
+    expect(rejectedRefresh.body.error).toBe("invalid_grant");
+
+    const otherAccess = await request(app)
+      .get("/api/v1/auth/me")
+      .set("Authorization", `Bearer ${secondPair.body.access_token}`);
+    expect(otherAccess.status).toBe(200);
+
+    const otherRefresh = await exchangeRefreshToken(secondPair.body.refresh_token);
+    expect(otherRefresh.status).toBe(200);
   });
 });

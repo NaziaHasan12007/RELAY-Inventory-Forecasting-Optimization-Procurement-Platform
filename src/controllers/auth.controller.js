@@ -1,4 +1,5 @@
 const authService = require("../services/auth.service");
+const oauthModel = require("../oauth/model");
 const {
   registrationSchema,
   verifyRegistrationSchema,
@@ -106,6 +107,35 @@ const getCurrentUser = async (req, res) => {
   });
 };
 
+const logout = async (req, res) => {
+  if (req.oauth) {
+    const revoked = await oauthModel.revokeOAuthSession({
+      accessToken: req.bearerToken,
+      refreshToken: req.body?.refresh_token,
+      userId: req.oauth.user.id,
+      clientId: req.oauth.client.databaseId,
+      sessionId: req.oauth.user.oauthSessionId,
+    });
+
+    if (!revoked) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide the refresh token for the current OAuth session",
+      });
+    }
+  } else {
+    await authService.logout({
+      token: req.bearerToken,
+      expiresAt: new Date(req.auth.exp * 1000),
+    });
+  }
+
+  return res.status(200).json({
+    success: true,
+    message: "Logout successful",
+  });
+};
+
 module.exports = {
   register,
   verifyRegistration,
@@ -114,4 +144,5 @@ module.exports = {
   verifyPasswordResetOtp,
   resetPassword,
   getCurrentUser,
+  logout,
 };

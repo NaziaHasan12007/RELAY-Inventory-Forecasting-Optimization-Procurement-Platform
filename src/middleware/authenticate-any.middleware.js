@@ -18,6 +18,7 @@ const authenticateAny = (req, res, next) => {
     }
 
     const token = res.locals.oauth.token;
+    req.bearerToken = match[1];
     req.oauth = token;
     req.auth = {
       sub: String(token.user.id),

@@ -14,6 +14,7 @@ router.post("/login", asyncHandler(authController.login));
 router.post("/forgot-password", asyncHandler(authController.forgotPassword));
 router.post("/verify-reset-otp", asyncHandler(authController.verifyPasswordResetOtp));
 router.post("/reset-password", asyncHandler(authController.resetPassword));
+router.post("/logout", authenticate, asyncHandler(authController.logout));
 router.get(
   "/me",
   authenticate,
